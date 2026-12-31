@@ -1,0 +1,573 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default deny catch-all safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL HELPERS ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email == 'budekbraja23@gmail.com';
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidCode(code) {
+      return code is string && code.size() >= 6 && code.size() <= 10 && code.matches('^[A-Z0-9]+$');
+    }
+
+    function isValidUpi(upi) {
+      return upi is string && upi.size() >= 5 && upi.size() <= 100 &&
+        upi.matches('^[a-zA-Z0-9.\\-_]{2,64}@[a-zA-Z]{2,32}$');
+    }
+
+    function isRecentTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    // IST calendar day number (UTC+5:30 = +19,800,000 ms) computed strictly from server clock
+    function currentIstDay() {
+      return int((request.time.toMillis() + 19800000) / 86400000);
+    }
+
+    function dailyBonusCoins() { return 10; }
+    function refereeBonusCoins() { return 20; }
+    function referrerBonusCoins() { return 25; }
+    function minWithdrawalCoins() { return 100; }
+
+    // --- VALIDATION BLUEPRINTS ---
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'email', 'coinsBalance', 'totalEarnedCoins',
+          'totalWithdrawnCoins', 'streakCount', 'lastDailyBonusDay',
+          'lastActionType', 'lastActionRef', 'referralCode', 'referredByCode',
+          'referralApplied', 'referralCount', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'photoUrl', 'upiId',
+          'coinsBalance', 'totalEarnedCoins', 'totalWithdrawnCoins',
+          'streakCount', 'lastDailyBonusDay', 'lastActionType', 'lastActionRef',
+          'referralCode', 'referredByCode', 'referralApplied', 'referralCount',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.uid == userId &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+        (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
+        (!('upiId' in data) || data.upiId == '' || isValidUpi(data.upiId)) &&
+        data.coinsBalance is int && data.coinsBalance >= 0 &&
+        data.totalEarnedCoins is int && data.totalEarnedCoins >= 0 &&
+        data.totalWithdrawnCoins is int && data.totalWithdrawnCoins >= 0 &&
+        data.streakCount is int && data.streakCount >= 0 && data.streakCount <= 3650 &&
+        data.lastDailyBonusDay is int && data.lastDailyBonusDay >= 0 &&
+        data.lastActionType in [
+          'init', 'daily_bonus', 'task_reward', 'referral_bonus',
+          'referrer_credit', 'withdrawal_request', 'withdrawal_refund',
+          'withdrawal_approve', 'profile_update'
+        ] &&
+        data.lastActionRef is string && data.lastActionRef.size() <= 140 &&
+        isValidCode(data.referralCode) &&
+        data.referredByCode is string && data.referredByCode.size() <= 10 &&
+        data.referralApplied is bool &&
+        data.referralCount is int && data.referralCount >= 0 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidReferralCodeDoc(data) {
+      return data.keys().hasAll(['ownerUid', 'createdAt']) &&
+        data.keys().hasOnly(['ownerUid', 'createdAt']) &&
+        data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+        isRecentTimestamp(data.createdAt);
+    }
+
+    function isValidReferralRecord(data, refereeUid) {
+      return data.keys().hasAll(['refereeUid', 'referrerUid', 'code', 'refereeBonus', 'referrerBonus', 'createdAt']) &&
+        data.keys().hasOnly(['refereeUid', 'referrerUid', 'code', 'refereeBonus', 'referrerBonus', 'createdAt']) &&
+        data.refereeUid == refereeUid &&
+        data.referrerUid is string && data.referrerUid.size() >= 1 && data.referrerUid.size() <= 128 &&
+        data.referrerUid != refereeUid &&
+        isValidCode(data.code) &&
+        data.refereeBonus == refereeBonusCoins() &&
+        data.referrerBonus == referrerBonusCoins() &&
+        isRecentTimestamp(data.createdAt);
+    }
+
+    function isValidTask(data) {
+      return data.keys().hasAll(['title', 'description', 'category', 'rewardCoins', 'active', 'createdByEmail', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'title', 'description', 'category', 'rewardCoins', 'active',
+          'requiredSeconds', 'videoTipHeadline', 'videoTipPoints',
+          'quizQuestion', 'quizOptions', 'createdByEmail', 'createdAt', 'updatedAt'
+        ]) &&
+        data.title is string && data.title.size() >= 3 && data.title.size() <= 80 &&
+        data.description is string && data.description.size() >= 5 && data.description.size() <= 300 &&
+        data.category in ['video', 'quiz', 'feedback'] &&
+        data.rewardCoins is int && data.rewardCoins >= 1 && data.rewardCoins <= 200 &&
+        data.active is bool &&
+        data.createdByEmail is string && data.createdByEmail.size() >= 3 && data.createdByEmail.size() <= 120 &&
+        (!('requiredSeconds' in data) || (data.requiredSeconds is int && data.requiredSeconds >= 5 && data.requiredSeconds <= 180)) &&
+        (!('videoTipHeadline' in data) || (data.videoTipHeadline is string && data.videoTipHeadline.size() <= 120)) &&
+        (!('videoTipPoints' in data) || (data.videoTipPoints is string && data.videoTipPoints.size() <= 600)) &&
+        (!('quizQuestion' in data) || (data.quizQuestion is string && data.quizQuestion.size() <= 240)) &&
+        (!('quizOptions' in data) || (data.quizOptions is list && data.quizOptions.size() >= 2 && data.quizOptions.size() <= 4 && data.quizOptions[0] is string)) &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidTaskAnswer(data) {
+      return data.keys().hasAll(['correctOptionIndex', 'updatedAt']) &&
+        data.keys().hasOnly(['correctOptionIndex', 'updatedAt']) &&
+        data.correctOptionIndex is int && data.correctOptionIndex >= 0 && data.correctOptionIndex <= 3 &&
+        isRecentTimestamp(data.updatedAt);
+    }
+
+    function isValidDailyClaim(data, userId, dayKeyStr) {
+      return data.keys().hasAll(['userId', 'dayKey', 'rewardCoins', 'createdAt']) &&
+        data.keys().hasOnly(['userId', 'dayKey', 'rewardCoins', 'createdAt']) &&
+        data.userId == userId &&
+        data.dayKey is int && data.dayKey == currentIstDay() &&
+        dayKeyStr == string(data.dayKey) &&
+        data.rewardCoins == dailyBonusCoins() &&
+        isRecentTimestamp(data.createdAt);
+    }
+
+    function isValidTaskCompletion(data, userId, completionId) {
+      return data.keys().hasAll(['userId', 'taskId', 'dayKey', 'category', 'rewardCoins', 'createdAt']) &&
+        data.keys().hasOnly([
+          'userId', 'taskId', 'dayKey', 'category', 'rewardCoins',
+          'watchedSeconds', 'answerIndex', 'feedbackText', 'createdAt'
+        ]) &&
+        data.userId == userId &&
+        isValidId(data.taskId) &&
+        data.dayKey is int && data.dayKey == currentIstDay() &&
+        completionId == data.taskId + '_' + string(data.dayKey) &&
+        data.category in ['video', 'quiz', 'feedback'] &&
+        data.rewardCoins is int && data.rewardCoins >= 1 && data.rewardCoins <= 200 &&
+        (!('watchedSeconds' in data) || (data.watchedSeconds is int && data.watchedSeconds >= 0 && data.watchedSeconds <= 600)) &&
+        (!('answerIndex' in data) || (data.answerIndex is int && data.answerIndex >= 0 && data.answerIndex <= 3)) &&
+        (!('feedbackText' in data) || (data.feedbackText is string && data.feedbackText.size() <= 500)) &&
+        isRecentTimestamp(data.createdAt);
+    }
+
+    function isValidTransaction(data, userId) {
+      return data.keys().hasAll(['userId', 'type', 'amount', 'title', 'referenceId', 'createdAt']) &&
+        data.keys().hasOnly(['userId', 'type', 'amount', 'title', 'referenceId', 'createdAt']) &&
+        data.userId == userId &&
+        data.type in ['daily_bonus', 'task_reward', 'referral_bonus', 'referrer_credit', 'withdrawal_request', 'withdrawal_refund'] &&
+        data.amount is int && data.amount != 0 && data.amount >= -100000 && data.amount <= 200 &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
+        data.referenceId is string && data.referenceId.size() >= 1 && data.referenceId.size() <= 140 &&
+        isRecentTimestamp(data.createdAt);
+    }
+
+    function isValidWithdrawal(data) {
+      return data.keys().hasAll(['userId', 'userEmail', 'userName', 'coins', 'rupeeAmount', 'upiId', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'userId', 'userEmail', 'userName', 'coins', 'rupeeAmount',
+          'upiId', 'status', 'adminNote', 'reviewedByEmail', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.userId) &&
+        data.userEmail is string && data.userEmail.size() >= 3 && data.userEmail.size() <= 120 &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 80 &&
+        data.coins is int && data.coins >= minWithdrawalCoins() && data.coins <= 100000 &&
+        data.rupeeAmount is number && data.rupeeAmount == data.coins / 10.0 &&
+        isValidUpi(data.upiId) &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 240)) &&
+        (!('reviewedByEmail' in data) || (data.reviewedByEmail is string && data.reviewedByEmail.size() <= 120)) &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // --- USERS COLLECTION ---
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      // Create: strictly zero initial balance and linked referral code doc
+      allow create: if isSignedIn() &&
+        isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().coinsBalance == 0 &&
+        incoming().totalEarnedCoins == 0 &&
+        incoming().totalWithdrawnCoins == 0 &&
+        incoming().streakCount == 0 &&
+        incoming().lastDailyBonusDay == 0 &&
+        incoming().lastActionType == 'init' &&
+        incoming().referredByCode == '' &&
+        incoming().referralApplied == false &&
+        incoming().referralCount == 0 &&
+        existsAfter(/databases/$(database)/documents/referral_codes/$(incoming().referralCode)) &&
+        getAfter(/databases/$(database)/documents/referral_codes/$(incoming().referralCode)).data.ownerUid == userId;
+
+      // Action-based update pattern: every balance change MUST be backed by server-verified atomic proof
+      // Check action type first inside each branch so unrelated branches short-circuit immediately.
+      allow update: if isSignedIn() && isValidId(userId) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().referralCode == existing().referralCode &&
+        incoming().createdAt == existing().createdAt && (
+          // Action 1: Owner updates safe profile info (no balance/referral/bonus changes)
+          (
+            incoming().lastActionType == 'profile_update' &&
+            isOwner(userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'upiId', 'lastActionType', 'lastActionRef', 'updatedAt']) &&
+            isValidUserProfile(incoming(), userId)
+          ) ||
+          // Action 2: Owner claims daily bonus ONCE per IST calendar day (+10 coins strictly)
+          (
+            incoming().lastActionType == 'daily_bonus' &&
+            isOwner(userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'coinsBalance', 'totalEarnedCoins', 'streakCount',
+              'lastDailyBonusDay', 'lastActionType', 'lastActionRef', 'updatedAt'
+            ]) &&
+            isValidUserProfile(incoming(), userId) &&
+            incoming().lastDailyBonusDay == currentIstDay() &&
+            existing().lastDailyBonusDay < currentIstDay() &&
+            incoming().lastActionRef == string(currentIstDay()) &&
+            incoming().coinsBalance == existing().coinsBalance + dailyBonusCoins() &&
+            incoming().totalEarnedCoins == existing().totalEarnedCoins + dailyBonusCoins() &&
+            incoming().streakCount >= 1 &&
+            incoming().streakCount <= existing().streakCount + 1 &&
+            !exists(/databases/$(database)/documents/users/$(userId)/daily_claims/$(incoming().lastActionRef)) &&
+            existsAfter(/databases/$(database)/documents/users/$(userId)/daily_claims/$(incoming().lastActionRef)) &&
+            existsAfter(/databases/$(database)/documents/users/$(userId)/transactions/$( 'bonus_' + incoming().lastActionRef ))
+          ) ||
+          // Action 3: Owner claims verified task reward ONCE per IST calendar day
+          (
+            incoming().lastActionType == 'task_reward' &&
+            isOwner(userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'coinsBalance', 'totalEarnedCoins', 'lastActionType', 'lastActionRef', 'updatedAt'
+            ]) &&
+            isValidUserProfile(incoming(), userId) &&
+            !exists(/databases/$(database)/documents/users/$(userId)/task_completions/$(incoming().lastActionRef)) &&
+            existsAfter(/databases/$(database)/documents/users/$(userId)/task_completions/$(incoming().lastActionRef)) &&
+            existsAfter(/databases/$(database)/documents/users/$(userId)/transactions/$( 'task_' + incoming().lastActionRef )) &&
+            incoming().coinsBalance == existing().coinsBalance +
+              getAfter(/databases/$(database)/documents/users/$(userId)/task_completions/$(incoming().lastActionRef)).data.rewardCoins &&
+            incoming().totalEarnedCoins == existing().totalEarnedCoins +
+              getAfter(/databases/$(database)/documents/users/$(userId)/task_completions/$(incoming().lastActionRef)).data.rewardCoins
+          ) ||
+          // Action 4: Owner redeems a friend's referral code ONCE ever (self-referral strictly blocked)
+          (
+            incoming().lastActionType == 'referral_bonus' &&
+            isOwner(userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'coinsBalance', 'totalEarnedCoins', 'referredByCode',
+              'referralApplied', 'lastActionType', 'lastActionRef', 'updatedAt'
+            ]) &&
+            isValidUserProfile(incoming(), userId) &&
+            existing().referralApplied == false &&
+            incoming().referralApplied == true &&
+            isValidCode(incoming().referredByCode) &&
+            incoming().referredByCode != existing().referralCode &&
+            incoming().lastActionRef == userId &&
+            incoming().coinsBalance == existing().coinsBalance + refereeBonusCoins() &&
+            incoming().totalEarnedCoins == existing().totalEarnedCoins + refereeBonusCoins() &&
+            !exists(/databases/$(database)/documents/referrals/$(userId)) &&
+            exists(/databases/$(database)/documents/referral_codes/$(incoming().referredByCode)) &&
+            get(/databases/$(database)/documents/referral_codes/$(incoming().referredByCode)).data.ownerUid != userId &&
+            existsAfter(/databases/$(database)/documents/referrals/$(userId)) &&
+            getAfter(/databases/$(database)/documents/referrals/$(userId)).data.code == incoming().referredByCode &&
+            getAfter(/databases/$(database)/documents/referrals/$(userId)).data.refereeUid == userId &&
+            existsAfter(/databases/$(database)/documents/users/$(userId)/transactions/$( 'ref_join_' + userId ))
+          ) ||
+          // Action 5: Referee atomically credits referrer (+25 coins exactly, one-time per referee)
+          (
+            incoming().lastActionType == 'referrer_credit' &&
+            !isOwner(userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'coinsBalance', 'totalEarnedCoins', 'referralCount',
+              'lastActionType', 'lastActionRef', 'updatedAt'
+            ]) &&
+            isValidUserProfile(incoming(), userId) &&
+            incoming().lastActionRef == request.auth.uid &&
+            incoming().coinsBalance == existing().coinsBalance + referrerBonusCoins() &&
+            incoming().totalEarnedCoins == existing().totalEarnedCoins + referrerBonusCoins() &&
+            incoming().referralCount == existing().referralCount + 1 &&
+            !exists(/databases/$(database)/documents/referrals/$(request.auth.uid)) &&
+            existsAfter(/databases/$(database)/documents/referrals/$(request.auth.uid)) &&
+            getAfter(/databases/$(database)/documents/referrals/$(request.auth.uid)).data.referrerUid == userId &&
+            getAfter(/databases/$(database)/documents/referrals/$(request.auth.uid)).data.refereeUid == request.auth.uid &&
+            getAfter(/databases/$(database)/documents/referrals/$(request.auth.uid)).data.code == existing().referralCode &&
+            existsAfter(/databases/$(database)/documents/users/$(userId)/transactions/$( 'ref_earn_' + request.auth.uid ))
+          ) ||
+          // Action 6: Owner reserves coins atomically when submitting a pending UPI withdrawal request
+          (
+            incoming().lastActionType == 'withdrawal_request' &&
+            isOwner(userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'coinsBalance', 'lastActionType', 'lastActionRef', 'updatedAt'
+            ]) &&
+            isValidUserProfile(incoming(), userId) &&
+            isValidId(incoming().lastActionRef) &&
+            !exists(/databases/$(database)/documents/withdrawals/$(incoming().lastActionRef)) &&
+            existsAfter(/databases/$(database)/documents/withdrawals/$(incoming().lastActionRef)) &&
+            getAfter(/databases/$(database)/documents/withdrawals/$(incoming().lastActionRef)).data.userId == userId &&
+            getAfter(/databases/$(database)/documents/withdrawals/$(incoming().lastActionRef)).data.status == 'pending' &&
+            incoming().coinsBalance == existing().coinsBalance -
+              getAfter(/databases/$(database)/documents/withdrawals/$(incoming().lastActionRef)).data.coins &&
+            incoming().coinsBalance >= 0 &&
+            existsAfter(/databases/$(database)/documents/users/$(userId)/transactions/$( 'wd_' + incoming().lastActionRef ))
+          ) ||
+          // Action 7: Admin marks withdrawal approved (increments totalWithdrawnCoins atomically)
+          (
+            incoming().lastActionType == 'withdrawal_approve' &&
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'totalWithdrawnCoins', 'lastActionType', 'lastActionRef', 'updatedAt'
+            ]) &&
+            isValidUserProfile(incoming(), userId) &&
+            isValidId(incoming().lastActionRef) &&
+            get(/databases/$(database)/documents/withdrawals/$(incoming().lastActionRef)).data.status == 'pending' &&
+            get(/databases/$(database)/documents/withdrawals/$(incoming().lastActionRef)).data.userId == userId &&
+            getAfter(/databases/$(database)/documents/withdrawals/$(incoming().lastActionRef)).data.status == 'approved' &&
+            incoming().totalWithdrawnCoins == existing().totalWithdrawnCoins +
+              get(/databases/$(database)/documents/withdrawals/$(incoming().lastActionRef)).data.coins
+          ) ||
+          // Action 8: Admin marks withdrawal rejected (refunds reserved coins atomically)
+          (
+            incoming().lastActionType == 'withdrawal_refund' &&
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'coinsBalance', 'lastActionType', 'lastActionRef', 'updatedAt'
+            ]) &&
+            isValidUserProfile(incoming(), userId) &&
+            isValidId(incoming().lastActionRef) &&
+            get(/databases/$(database)/documents/withdrawals/$(incoming().lastActionRef)).data.status == 'pending' &&
+            get(/databases/$(database)/documents/withdrawals/$(incoming().lastActionRef)).data.userId == userId &&
+            getAfter(/databases/$(database)/documents/withdrawals/$(incoming().lastActionRef)).data.status == 'rejected' &&
+            incoming().coinsBalance == existing().coinsBalance +
+              get(/databases/$(database)/documents/withdrawals/$(incoming().lastActionRef)).data.coins &&
+            existsAfter(/databases/$(database)/documents/users/$(userId)/transactions/$( 'refund_' + incoming().lastActionRef ))
+          )
+        );
+
+      allow delete: if false;
+
+      // Subcollection: Daily Bonus Claims
+      match /daily_claims/{dayKeyStr} {
+        allow get: if isValidId(userId) && isOwner(userId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidDailyClaim(incoming(), userId, dayKeyStr) &&
+          getAfter(/databases/$(database)/documents/users/$(userId)).data.lastActionType == 'daily_bonus' &&
+          getAfter(/databases/$(database)/documents/users/$(userId)).data.lastActionRef == dayKeyStr;
+        allow update, delete: if false;
+      }
+
+      // Subcollection: Task Completions (once per task per IST day, server-verified!)
+      match /task_completions/{completionId} {
+        allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+        allow create: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(completionId) &&
+          isValidTaskCompletion(incoming(), userId, completionId) &&
+          exists(/databases/$(database)/documents/tasks/$(incoming().taskId)) &&
+          get(/databases/$(database)/documents/tasks/$(incoming().taskId)).data.active == true &&
+          get(/databases/$(database)/documents/tasks/$(incoming().taskId)).data.category == incoming().category &&
+          get(/databases/$(database)/documents/tasks/$(incoming().taskId)).data.rewardCoins == incoming().rewardCoins &&
+          (
+            (incoming().category == 'video' &&
+              'watchedSeconds' in incoming() &&
+              incoming().watchedSeconds >= get(/databases/$(database)/documents/tasks/$(incoming().taskId)).data.requiredSeconds) ||
+            (incoming().category == 'quiz' &&
+              'answerIndex' in incoming() &&
+              exists(/databases/$(database)/documents/task_answers/$(incoming().taskId)) &&
+              incoming().answerIndex == get(/databases/$(database)/documents/task_answers/$(incoming().taskId)).data.correctOptionIndex) ||
+            (incoming().category == 'feedback' &&
+              'feedbackText' in incoming() &&
+              incoming().feedbackText.size() >= 10)
+          ) &&
+          getAfter(/databases/$(database)/documents/users/$(userId)).data.lastActionType == 'task_reward' &&
+          getAfter(/databases/$(database)/documents/users/$(userId)).data.lastActionRef == completionId;
+        allow update, delete: if false;
+      }
+
+      // Subcollection: Immutable Coin Transaction Ledger
+      match /transactions/{transactionId} {
+        allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+        allow create: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(transactionId) &&
+          isValidTransaction(incoming(), userId) && (
+            // Daily bonus credit
+            (
+              isOwner(userId) &&
+              incoming().type == 'daily_bonus' &&
+              incoming().amount == dailyBonusCoins() &&
+              transactionId == 'bonus_' + incoming().referenceId &&
+              existsAfter(/databases/$(database)/documents/users/$(userId)/daily_claims/$(incoming().referenceId))
+            ) ||
+            // Task reward credit
+            (
+              isOwner(userId) &&
+              incoming().type == 'task_reward' &&
+              transactionId == 'task_' + incoming().referenceId &&
+              existsAfter(/databases/$(database)/documents/users/$(userId)/task_completions/$(incoming().referenceId)) &&
+              incoming().amount == getAfter(/databases/$(database)/documents/users/$(userId)/task_completions/$(incoming().referenceId)).data.rewardCoins
+            ) ||
+            // Referral welcome bonus credit (referee)
+            (
+              isOwner(userId) &&
+              incoming().type == 'referral_bonus' &&
+              incoming().amount == refereeBonusCoins() &&
+              incoming().referenceId == userId &&
+              transactionId == 'ref_join_' + userId &&
+              existsAfter(/databases/$(database)/documents/referrals/$(userId))
+            ) ||
+            // Referral reward credit (referrer, created atomically by referee)
+            (
+              !isOwner(userId) &&
+              incoming().type == 'referrer_credit' &&
+              incoming().amount == referrerBonusCoins() &&
+              incoming().referenceId == request.auth.uid &&
+              transactionId == 'ref_earn_' + request.auth.uid &&
+              existsAfter(/databases/$(database)/documents/referrals/$(request.auth.uid)) &&
+              getAfter(/databases/$(database)/documents/referrals/$(request.auth.uid)).data.referrerUid == userId
+            ) ||
+            // Withdrawal request debit
+            (
+              isOwner(userId) &&
+              incoming().type == 'withdrawal_request' &&
+              transactionId == 'wd_' + incoming().referenceId &&
+              existsAfter(/databases/$(database)/documents/withdrawals/$(incoming().referenceId)) &&
+              incoming().amount == -getAfter(/databases/$(database)/documents/withdrawals/$(incoming().referenceId)).data.coins
+            ) ||
+            // Admin withdrawal refund credit
+            (
+              isAdmin() &&
+              incoming().type == 'withdrawal_refund' &&
+              transactionId == 'refund_' + incoming().referenceId &&
+              get(/databases/$(database)/documents/withdrawals/$(incoming().referenceId)).data.status == 'pending' &&
+              get(/databases/$(database)/documents/withdrawals/$(incoming().referenceId)).data.userId == userId &&
+              getAfter(/databases/$(database)/documents/withdrawals/$(incoming().referenceId)).data.status == 'rejected' &&
+              incoming().amount == get(/databases/$(database)/documents/withdrawals/$(incoming().referenceId)).data.coins
+            )
+          );
+        allow update, delete: if false;
+      }
+    }
+
+    // --- REFERRAL CODES INDEX ---
+    match /referral_codes/{code} {
+      // Single-code lookup only (no list scraping)
+      allow get: if isSignedIn() && isValidCode(code);
+      allow list: if false;
+      allow create: if isSignedIn() &&
+        isValidCode(code) &&
+        isValidReferralCodeDoc(incoming()) &&
+        incoming().ownerUid == request.auth.uid &&
+        !exists(/databases/$(database)/documents/referral_codes/$(code));
+      allow update, delete: if false;
+    }
+
+    // --- REFERRAL REDEMPTIONS ---
+    match /referrals/{refereeUid} {
+      allow get: if isValidId(refereeUid) && (
+        isOwner(refereeUid) ||
+        isAdmin() ||
+        (isSignedIn() && existing().referrerUid == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isSignedIn() && existing().referrerUid == request.auth.uid);
+      allow create: if isOwner(refereeUid) &&
+        isValidId(refereeUid) &&
+        isValidReferralRecord(incoming(), refereeUid) &&
+        exists(/databases/$(database)/documents/referral_codes/$(incoming().code)) &&
+        get(/databases/$(database)/documents/referral_codes/$(incoming().code)).data.ownerUid == incoming().referrerUid &&
+        incoming().referrerUid != refereeUid &&
+        getAfter(/databases/$(database)/documents/users/$(refereeUid)).data.lastActionType == 'referral_bonus' &&
+        getAfter(/databases/$(database)/documents/users/$(incoming().referrerUid)).data.lastActionType == 'referrer_credit' &&
+        getAfter(/databases/$(database)/documents/users/$(incoming().referrerUid)).data.lastActionRef == refereeUid;
+      allow update, delete: if false;
+    }
+
+    // --- TASKS CATALOG ---
+    match /tasks/{taskId} {
+      allow get: if isSignedIn() && isValidId(taskId);
+      allow list: if isSignedIn() && (existing().active == true || isAdmin());
+      allow create: if isAdmin() && isValidId(taskId) && isValidTask(incoming());
+      allow update: if isAdmin() && isValidId(taskId) && isValidTask(incoming()) &&
+        incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(taskId);
+    }
+
+    // --- PRIVATE QUIZ ANSWER KEYS ---
+    match /task_answers/{taskId} {
+      allow get, list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(taskId) && isValidTaskAnswer(incoming());
+      allow delete: if isAdmin() && isValidId(taskId);
+    }
+
+    // --- UPI WITHDRAWAL REQUESTS ---
+    match /withdrawals/{requestId} {
+      allow get: if isValidId(requestId) && (isAdmin() || (isSignedIn() && existing().userId == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && existing().userId == request.auth.uid);
+
+      allow create: if isSignedIn() &&
+        isValidId(requestId) &&
+        isValidWithdrawal(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().status == 'pending' &&
+        !('adminNote' in incoming()) &&
+        !('reviewedByEmail' in incoming()) &&
+        getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.lastActionType == 'withdrawal_request' &&
+        getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.lastActionRef == requestId;
+
+      // Terminal state locking: only pending -> approved/rejected by Admin
+      allow update: if isAdmin() &&
+        isValidId(requestId) &&
+        existing().status == 'pending' &&
+        isValidWithdrawal(incoming()) &&
+        incoming().status in ['approved', 'rejected'] &&
+        incoming().userId == existing().userId &&
+        incoming().userEmail == existing().userEmail &&
+        incoming().userName == existing().userName &&
+        incoming().coins == existing().coins &&
+        incoming().rupeeAmount == existing().rupeeAmount &&
+        incoming().upiId == existing().upiId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'reviewedByEmail', 'updatedAt']) &&
+        (
+          (incoming().status == 'approved' &&
+            getAfter(/databases/$(database)/documents/users/$(existing().userId)).data.lastActionType == 'withdrawal_approve' &&
+            getAfter(/databases/$(database)/documents/users/$(existing().userId)).data.lastActionRef == requestId) ||
+          (incoming().status == 'rejected' &&
+            getAfter(/databases/$(database)/documents/users/$(existing().userId)).data.lastActionType == 'withdrawal_refund' &&
+            getAfter(/databases/$(database)/documents/users/$(existing().userId)).data.lastActionRef == requestId)
+        );
+
+      allow delete: if false;
+    }
+  }
+}

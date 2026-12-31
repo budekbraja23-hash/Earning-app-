@@ -1,0 +1,202 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated RozKamao user profile with server-enforced coin ledger counters, referral code, and UPI payout info.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Firebase Auth UID matching document ID." },
+        "displayName": { "type": "string", "description": "User's display name from Google Sign-In or profile edit." },
+        "email": { "type": "string", "description": "User's verified email address." },
+        "photoUrl": { "type": "string", "description": "Optional Google profile photo URL." },
+        "upiId": { "type": "string", "description": "Optional saved UPI ID for withdrawal requests." },
+        "coinsBalance": { "type": "integer", "description": "Available coin balance. Only modifiable through validated server-enforced atomic transactions." },
+        "totalEarnedCoins": { "type": "integer", "description": "Cumulative coins earned lifetime." },
+        "totalWithdrawnCoins": { "type": "integer", "description": "Cumulative coins approved for withdrawal." },
+        "streakCount": { "type": "integer", "description": "Consecutive daily bonus claim streak." },
+        "lastDailyBonusDay": { "type": "integer", "description": "IST calendar day number (epoch days) of last daily bonus claim. 0 if never claimed." },
+        "lastActionType": { "type": "string", "description": "Most recent atomic ledger action: init, daily_bonus, task_reward, referral_bonus, referrer_credit, withdrawal_request, withdrawal_refund, withdrawal_approve." },
+        "lastActionRef": { "type": "string", "description": "Document key linking the atomic balance update to its proof record (task completion, bonus, referral, or withdrawal)." },
+        "referralCode": { "type": "string", "description": "Unique uppercase referral code owned by this user." },
+        "referredByCode": { "type": "string", "description": "Referral code applied by this user (cannot match own code)." },
+        "referralApplied": { "type": "boolean", "description": "True once a user has applied a friend's referral code." },
+        "referralCount": { "type": "integer", "description": "Number of verified friends who used this user's referral code." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Written with FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Written with FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "email",
+        "coinsBalance",
+        "totalEarnedCoins",
+        "totalWithdrawnCoins",
+        "streakCount",
+        "lastDailyBonusDay",
+        "lastActionType",
+        "lastActionRef",
+        "referralCode",
+        "referredByCode",
+        "referralApplied",
+        "referralCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ReferralCode": {
+      "title": "ReferralCode",
+      "description": "Lookup index mapping a unique uppercase referral code document ID to its owner UID.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "description": "UID of the user who owns this referral code." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Written with FieldValue.serverTimestamp()." }
+      },
+      "required": ["ownerUid", "createdAt"]
+    },
+    "ReferralRecord": {
+      "title": "ReferralRecord",
+      "description": "One-time referral redemption record keyed by referee UID so a user can redeem at most one referral code ever.",
+      "type": "object",
+      "properties": {
+        "refereeUid": { "type": "string" },
+        "referrerUid": { "type": "string" },
+        "code": { "type": "string" },
+        "refereeBonus": { "type": "integer" },
+        "referrerBonus": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["refereeUid", "referrerUid", "code", "refereeBonus", "referrerBonus", "createdAt"]
+    },
+    "RewardTask": {
+      "title": "RewardTask",
+      "description": "Admin-managed daily task (video, quiz, or feedback) eligible once per IST calendar day.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "category": { "type": "string", "enum": ["video", "quiz", "feedback"] },
+        "rewardCoins": { "type": "integer" },
+        "active": { "type": "boolean" },
+        "requiredSeconds": { "type": "integer", "description": "Minimum watch seconds for video tasks." },
+        "videoTipHeadline": { "type": "string", "description": "Short topic headline shown in the in-app video lesson player." },
+        "videoTipPoints": { "type": "string", "description": "Educational bullet lines shown during the video timer." },
+        "quizQuestion": { "type": "string" },
+        "quizOptions": { "type": "array" },
+        "createdByEmail": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "description", "category", "rewardCoins", "active", "createdByEmail", "createdAt", "updatedAt"]
+    },
+    "TaskAnswer": {
+      "title": "TaskAnswer",
+      "description": "Server-only quiz answer key unreadable by normal users, verified inside Firestore security rules.",
+      "type": "object",
+      "properties": {
+        "correctOptionIndex": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["correctOptionIndex", "updatedAt"]
+    },
+    "TaskCompletion": {
+      "title": "TaskCompletion",
+      "description": "Proof document keyed by {taskId}_{dayKey} ensuring each task is claimed at most once per IST day.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "taskId": { "type": "string" },
+        "dayKey": { "type": "integer" },
+        "category": { "type": "string", "enum": ["video", "quiz", "feedback"] },
+        "rewardCoins": { "type": "integer" },
+        "watchedSeconds": { "type": "integer" },
+        "answerIndex": { "type": "integer" },
+        "feedbackText": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "taskId", "dayKey", "category", "rewardCoins", "createdAt"]
+    },
+    "DailyClaim": {
+      "title": "DailyClaim",
+      "description": "Proof document keyed by IST dayKey preventing duplicate daily bonus claims.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "dayKey": { "type": "integer" },
+        "rewardCoins": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "dayKey", "rewardCoins", "createdAt"]
+    },
+    "CoinTransaction": {
+      "title": "CoinTransaction",
+      "description": "Immutable wallet coin ledger entry for credits and debits.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "type": { "type": "string", "enum": ["daily_bonus", "task_reward", "referral_bonus", "referrer_credit", "withdrawal_request", "withdrawal_refund"] },
+        "amount": { "type": "integer", "description": "Positive for credit, negative for debit." },
+        "title": { "type": "string" },
+        "referenceId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "type", "amount", "title", "referenceId", "createdAt"]
+    },
+    "WithdrawalRequest": {
+      "title": "WithdrawalRequest",
+      "description": "UPI withdrawal request (minimum 100 coins = Rs.10) reviewed by Admin.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "userEmail": { "type": "string" },
+        "userName": { "type": "string" },
+        "coins": { "type": "integer" },
+        "rupeeAmount": { "type": "number" },
+        "upiId": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "adminNote": { "type": "string" },
+        "reviewedByEmail": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "userEmail", "userName", "coins", "rupeeAmount", "upiId", "status", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "UserProfile" },
+      "description": "User profiles and server-guarded wallet balances."
+    },
+    "/users/{userId}/daily_claims/{dayKey}": {
+      "schema": { "$ref": "DailyClaim" },
+      "description": "One daily bonus proof per user per IST calendar day."
+    },
+    "/users/{userId}/task_completions/{completionId}": {
+      "schema": { "$ref": "TaskCompletion" },
+      "description": "One task completion proof per user per task per IST calendar day."
+    },
+    "/users/{userId}/transactions/{transactionId}": {
+      "schema": { "$ref": "CoinTransaction" },
+      "description": "Immutable coin transaction history for each user."
+    },
+    "/referral_codes/{code}": {
+      "schema": { "$ref": "ReferralCode" },
+      "description": "Unique referral code ownership index."
+    },
+    "/referrals/{refereeUid}": {
+      "schema": { "$ref": "ReferralRecord" },
+      "description": "One-time referral redemption audit trail."
+    },
+    "/tasks/{taskId}": {
+      "schema": { "$ref": "RewardTask" },
+      "description": "Active and archived tasks managed by Admin."
+    },
+    "/task_answers/{taskId}": {
+      "schema": { "$ref": "TaskAnswer" },
+      "description": "Private quiz answer keys accessible only to Admin and Firestore Rules."
+    },
+    "/withdrawals/{requestId}": {
+      "schema": { "$ref": "WithdrawalRequest" },
+      "description": "UPI withdrawal requests owned by user and reviewed by Admin."
+    }
+  }
+}

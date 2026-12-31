@@ -1,0 +1,6 @@
+{
+  "name": "RozKamao",
+  "description": "Rozana chhote tasks, daily bonus, referral rewards aur UPI withdrawal request tracking ke saath blue-gold Hinglish reward app.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
